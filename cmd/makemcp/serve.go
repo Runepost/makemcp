@@ -34,13 +34,13 @@ func isLoopback(bind string) bool {
 }
 
 func runServe(o *options, path string, stderr io.Writer) error {
-	var logOut io.Writer = stderr
+	logOut := stderr
 	if o.logFile != "" {
 		f, err := os.OpenFile(o.logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 		if err != nil {
 			return err
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		logOut = f
 	}
 	logger := slog.New(slog.NewTextHandler(logOut, nil))

@@ -51,7 +51,7 @@ func lintRecipeLine(names map[string]bool, line string) []issue {
 			if next == '$' {
 				name, braced, op, n := shellRef(line[i+2:])
 				i += 1 + n
-				if names[name] && !inSingle && !(braced && op) && !inDouble {
+				if names[name] && !inSingle && (!braced || !op) && !inDouble {
 					out = append(out, issue{Warning, "$$" + name + " is not double-quoted; write \"$$" + name + "\""})
 				}
 				continue

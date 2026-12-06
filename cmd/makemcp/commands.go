@@ -46,7 +46,7 @@ func runCheck(o *options, path string, out io.Writer) error {
 	}
 	for _, t := range tools {
 		if t.Hidden != "" {
-			fmt.Fprintf(out, "%s:%d: warning: target %q is hidden: %s\n", parsed.Source.Rel(), t.Line, t.Name, t.Hidden)
+			fmt.Fprintf(out, "%s:%d: warning: target %q is hidden: %s\n", parsed.Rel(), t.Line, t.Name, t.Hidden)
 		}
 	}
 	if parsed.HasErrors() {

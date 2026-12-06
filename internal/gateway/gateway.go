@@ -105,7 +105,7 @@ func (g *Gateway) load() (*state, error) {
 				fmt.Fprintf(&b, "\n  %s", p)
 			}
 		}
-		return nil, fmt.Errorf("%s has errors (run makemcp check):%s", parsed.Source.File, b.String())
+		return nil, fmt.Errorf("%s has errors (run makemcp check):%s", parsed.File, b.String())
 	}
 	if err := g.verifyAtLoad(parsed); err != nil {
 		return nil, err
@@ -262,7 +262,7 @@ func (g *Gateway) Call(ctx context.Context, caller, name string, args map[string
 			if errors.Is(cerr, ErrNoConfirm) {
 				return nil, ErrNoConfirm
 			}
-			return nil, fmt.Errorf("%w (%v)", ErrDeclined, cerr)
+			return nil, fmt.Errorf("%w (%w)", ErrDeclined, cerr)
 		}
 		if !yes {
 			return nil, ErrDeclined

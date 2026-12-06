@@ -133,7 +133,7 @@ func parseArgSpec(val string) (*Arg, error) {
 		}
 		re, err := regexp.Compile(`\A(?:` + a.Pattern + `)\z`)
 		if err != nil {
-			return nil, fmt.Errorf("argument %s: invalid pattern: %v", name, err)
+			return nil, fmt.Errorf("argument %s: invalid pattern: %w", name, err)
 		}
 		a.re = re
 		tail = rest[end+1:]
@@ -334,7 +334,7 @@ func insideAfterSymlinks(dir, full string) error {
 			return nil
 		}
 		if !os.IsNotExist(err) {
-			return fmt.Errorf("cannot resolve path: %v", err)
+			return fmt.Errorf("cannot resolve path: %w", err)
 		}
 		parent := filepath.Dir(p)
 		if parent == p {
