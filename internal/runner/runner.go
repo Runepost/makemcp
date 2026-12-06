@@ -74,8 +74,11 @@ func Run(ctx context.Context, s Spec) (*Result, error) {
 		terminate(cmd, done)
 	}()
 
+	// Wait returns once make has exited and its output pipes are closed, or
+	// WaitDelay after make exited if a background process still holds them.
 	err := cmd.Wait()
 	close(done)
+	leftover := stopLeftovers(cmd)
 
 	res := &Result{
 		Stdout:     stdout.String(),
@@ -87,18 +90,48 @@ func Run(ctx context.Context, s Spec) (*Result, error) {
 	res.TimedOut = timedOut
 	mu.Unlock()
 
-	var ee *exec.ExitError
-	switch {
-	case err == nil:
-	case errors.As(err, &ee):
-		res.ExitCode = ee.ExitCode()
-	default:
+	// The exit status is make's, whether or not background processes held the
+	// pipes open (Wait then reports exec.ErrWaitDelay instead of success).
+	if cmd.ProcessState != nil {
+		res.ExitCode = cmd.ProcessState.ExitCode()
+	} else {
 		res.ExitCode = -1
-		if res.Stderr == "" {
-			res.Stderr = err.Error()
-		}
+		res.Stderr = appendLine(res.Stderr, "makemcp: "+err.Error())
+	}
+	if leftover {
+		res.Stderr = appendLine(res.Stderr, "makemcp: stopped background processes the target left running")
 	}
 	return res, nil
+}
+
+// leftoverGrace is how long processes left behind by a finished run get to
+// exit after SIGTERM before they are killed.
+const leftoverGrace = time.Second
+
+// stopLeftovers stops processes that the command left running in its process
+// group, so they cannot outlive the run's timeout or the concurrency limit.
+// It reports whether there were any.
+func stopLeftovers(cmd *exec.Cmd) bool {
+	if !groupAlive(cmd) {
+		return false
+	}
+	signalGroup(cmd, false)
+	deadline := time.Now().Add(leftoverGrace)
+	for time.Now().Before(deadline) {
+		if !groupAlive(cmd) {
+			return true
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	signalGroup(cmd, true)
+	return true
+}
+
+func appendLine(s, line string) string {
+	if s != "" && !strings.HasSuffix(s, "\n") {
+		s += "\n"
+	}
+	return s + line + "\n"
 }
 
 // terminate sends SIGTERM to the process group, then SIGKILL after the grace

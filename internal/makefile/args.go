@@ -35,6 +35,9 @@ var (
 		"BASH_ENV": true, "SHELLOPTS": true, "PS4": true, "CDPATH": true,
 		"GLOBIGNORE": true, "CURDIR": true, "LANG": true, "TMPDIR": true,
 		"USER": true,
+		// GNU make reads flags from GNUMAKEFLAGS as it does from MAKEFLAGS, and
+		// the gateway scrubs it from the inherited environment for that reason.
+		"GNUMAKEFLAGS": true,
 	}
 )
 
@@ -319,9 +322,22 @@ func validatePath(a *Arg, s, projectDir string) (string, error) {
 	return "./" + filepath.ToSlash(clean), nil
 }
 
+// maxSymlinkHops bounds symlink resolution, as the kernel does, so a link
+// loop cannot hang validation.
+const maxSymlinkHops = 40
+
 // insideAfterSymlinks resolves the longest existing prefix of full and checks
 // that the result is still inside dir (which must already be symlink-free).
+// A dangling symlink is followed to where it points, so a link to a file that
+// does not exist yet cannot be used to create that file outside dir.
 func insideAfterSymlinks(dir, full string) error {
+	return resolveInside(dir, full, 0)
+}
+
+func resolveInside(dir, full string, hops int) error {
+	if hops > maxSymlinkHops {
+		return fmt.Errorf("cannot resolve path: too many levels of symbolic links")
+	}
 	p, tail := full, ""
 	for {
 		r, err := filepath.EvalSymlinks(p)
@@ -335,6 +351,17 @@ func insideAfterSymlinks(dir, full string) error {
 		}
 		if !os.IsNotExist(err) {
 			return fmt.Errorf("cannot resolve path: %w", err)
+		}
+		// p does not resolve. If p itself is a symlink, it dangles: follow it.
+		if fi, lerr := os.Lstat(p); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			target, rerr := os.Readlink(p)
+			if rerr != nil {
+				return fmt.Errorf("cannot resolve path: %w", rerr)
+			}
+			if !filepath.IsAbs(target) {
+				target = filepath.Join(filepath.Dir(p), target)
+			}
+			return resolveInside(dir, filepath.Join(target, tail), hops+1)
 		}
 		parent := filepath.Dir(p)
 		if parent == p {

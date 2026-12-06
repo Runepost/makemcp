@@ -88,7 +88,7 @@ removed and is reported as an error.
 These cannot be argument names because they change how `make` or the shell behave: names
 starting with `MAKE`, `LD_`, `DYLD_`, `MAKEMCP_` or `LC_`, plus `PATH`, `HOME`, `SHELL`,
 `IFS`, `ENV`, `BASH_ENV`, `SHELLOPTS`, `PS4`, `CDPATH`, `GLOBIGNORE`, `CURDIR`, `LANG`,
-`TMPDIR` and `USER`.
+`TMPDIR`, `USER` and `GNUMAKEFLAGS`.
 
 ## Using arguments in recipes
 
@@ -106,7 +106,10 @@ greet:
 ```
 
 Why not `$(NAME)`? Environment values are imported into make variables, and make expands
-`$(NAME)` *itself*, textually, before the shell sees the line. A quoted shell reference
+`$(NAME)` *itself*, textually, before the shell sees the line. That holds everywhere in the
+Makefile, not only in recipes: `OUT := $(shell echo $(NAME))` runs the value through a shell
+while make reads the file, before any target runs, so a value containing `;` becomes a
+command. `makemcp check` reports every make-level use of a declared argument as an error. A quoted shell reference
 cannot be broken out of by spaces, quotes, semicolons or backticks in the value.
 
 Optional arguments without a default are simply unset. The `${VAR:+...}` form passes a flag
@@ -120,7 +123,7 @@ only when a value is present:
 
 | Finding | Severity |
 | --- | --- |
-| Declared argument used as `$(NAME)` or `${NAME}` (a make expansion) | error |
+| Declared argument expanded by make (`$(NAME)`, `${NAME}`, `$(NAME:a=b)`, `$N`) anywhere in the Makefile or an included file: recipes, inline recipes (`target: ; cmd`), `$(shell ...)`, `$(eval ...)`, conditionals, prerequisites and variable assignments | error |
 | Declared argument used as an unquoted `$$NAME` | warning |
 | `docker` or `podman` in a target tagged `mcp-network: none` or `mcp-readonly: true` | warning |
 

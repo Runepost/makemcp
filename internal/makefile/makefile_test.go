@@ -124,6 +124,14 @@ func TestParseProblems(t *testing.T) {
 		{"network allowlist", ".PHONY: a\n## mcp: x\n## mcp-network: example.com\na:\n\t@true\n", "mcp-network"},
 		{"duplicate target", ".PHONY: a\n## mcp: x\na:\n\t@true\n## mcp: y\na:\n\t@true\n", "declared twice"},
 		{"make var", ".PHONY: a\n## mcp: x\n## mcp-arg: N int 1..3\na:\n\t@echo $(N)\n", "expands the argument inside make"},
+		{"make var in shell function", ".PHONY: a\n## mcp: x\n## mcp-arg: N int 1..3\na:\n\t@true\nX := $(shell echo $(N))\n", "$(N) expands"},
+		{"make var braced", ".PHONY: a\n## mcp: x\n## mcp-arg: N int 1..3\na:\n\t@true\nX := ${N}\n", "$(N) expands"},
+		{"make substitution ref", ".PHONY: a\n## mcp: x\n## mcp-arg: N int 1..3\na:\n\t@true\nX := $(N:1=2)\n", "$(N) expands"},
+		{"make var in conditional", ".PHONY: a\n## mcp: x\n## mcp-arg: N int 1..3\na:\n\t@true\nifeq ($(N),1)\nendif\n", "$(N) expands"},
+		{"make var in prerequisite", ".PHONY: a\n## mcp: x\n## mcp-arg: N int 1..3\na: $(N)\n\t@true\n", "$(N) expands"},
+		{"make var in inline recipe", ".PHONY: a\n## mcp: x\n## mcp-arg: N int 1..3\na: ; echo $(N)\n", "$(N) expands"},
+		{"single-letter make var", ".PHONY: a\n## mcp: x\n## mcp-arg: N int 1..3\na:\n\t@echo $N\n", "$(N) expands"},
+		{"reserved GNUMAKEFLAGS", ".PHONY: a\n## mcp: x\n## mcp-arg: GNUMAKEFLAGS string /[a-z]{1,3}/\na:\n\t@true\n", "reserved"},
 		{"include var", "include $(X)\n", "literal path"},
 		{"include outside", "include ../x.mk\n", "outside the project"},
 		{"include missing", "include nope.mk\n", "does not exist"},
@@ -146,6 +154,34 @@ func TestLintWarnings(t *testing.T) {
 	p, _ = load(t, ".PHONY: a\n## mcp: x\n## mcp-network: none\na:\n\tdocker run x\n")
 	if !strings.Contains(errorsOf(p), "outside the sandbox") {
 		t.Fatalf("want a docker warning, got:\n%s", errorsOf(p))
+	}
+}
+
+func TestLintMakeExpansionInIncludedFile(t *testing.T) {
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	write(t, dir, "Makefile", "include extra.mk\n.PHONY: a\n## mcp: x\n## mcp-arg: N string /[a-z]{1,9}/\na:\n\t@echo \"$$N\"\n")
+	write(t, dir, "extra.mk", "OUT := $(shell echo $(N))\n")
+	src, _ := Resolve(dir)
+	p, err := Load(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !p.HasErrors() || !strings.Contains(errorsOf(p), "extra.mk:1:") {
+		t.Fatalf("want an error in extra.mk, got:\n%s", errorsOf(p))
+	}
+}
+
+func TestLintNoFalsePositives(t *testing.T) {
+	mk := ".PHONY: a\n" +
+		"# A comment may mention $(N) freely.\n" +
+		"OTHER := $(shell echo hi)  # and so may a trailing comment: $(N)\n" +
+		"## mcp: x -- $(N) in a tag description is a comment too\n" +
+		"## mcp-arg: N string /[a-z]{1,9}/ optional\n" +
+		"a:\n" +
+		"\t@echo \"$$N\" $${N:+--flag \"$$N\"} \"$${N}\" $$(echo ok) $(OTHER) $$$$\n"
+	p, _ := load(t, mk)
+	if len(p.Problems) != 0 {
+		t.Fatalf("unexpected problems:\n%s", errorsOf(p))
 	}
 }
 

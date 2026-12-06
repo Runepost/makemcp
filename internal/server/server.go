@@ -56,6 +56,9 @@ type Server struct {
 	mu       sync.Mutex
 	sessions map[string]*session
 	nextID   atomic.Uint64
+
+	closing   chan struct{} // closed by CloseStreams
+	closeOnce sync.Once
 }
 
 // New builds a Server.
@@ -67,6 +70,7 @@ func New(cfg Config) *Server {
 		origins:  map[string]bool{},
 		sessions: map[string]*session{},
 		caller:   "anonymous",
+		closing:  make(chan struct{}),
 	}
 	if s.log == nil {
 		s.log = slog.Default()
@@ -89,6 +93,13 @@ func (s *Server) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/mcp", s.handleMCP)
 	return mux
+}
+
+// CloseStreams ends every open notification stream and abandons pending
+// confirmations, so http.Server.Shutdown does not wait on them. Register it
+// with http.Server.RegisterOnShutdown.
+func (s *Server) CloseStreams() {
+	s.closeOnce.Do(func() { close(s.closing) })
 }
 
 // NotifyToolsChanged tells connected clients to re-list tools.
@@ -217,7 +228,9 @@ func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case msg.Method == "": // a response to a server-initiated request
 		if msg.ID != nil {
-			sess.deliver(string(msg.ID), msg)
+			if id, ok := idString(msg.ID); ok {
+				sess.deliver(id, msg)
+			}
 		}
 		w.WriteHeader(http.StatusAccepted)
 	case msg.ID == nil: // notification
@@ -320,9 +333,8 @@ func (s *Server) elicit(ctx context.Context, sess *session, out *output, message
 		return false, gateway.ErrNoConfirm
 	}
 	id := fmt.Sprintf("makemcp-%d", s.nextID.Add(1))
-	key := `"` + id + `"`
-	ch := sess.expect(key)
-	defer sess.forget(key)
+	ch := sess.expect(id)
+	defer sess.forget(id)
 
 	req, _ := json.Marshal(map[string]any{
 		"jsonrpc": "2.0",
@@ -352,6 +364,8 @@ func (s *Server) elicit(ctx context.Context, sess *session, out *output, message
 			return false, err
 		}
 		return res.Action == "accept", nil
+	case <-s.closing:
+		return false, errors.New("server is shutting down")
 	case <-time.After(elicitTimeout):
 		return false, errors.New("timed out waiting for the human")
 	case <-ctx.Done():
@@ -399,6 +413,16 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
+// idString decodes a JSON-RPC id that the server issued as a string. Decoding,
+// rather than comparing raw bytes, accepts any valid JSON encoding of it.
+func idString(raw json.RawMessage) (string, bool) {
+	var id string
+	if err := json.Unmarshal(raw, &id); err != nil {
+		return "", false
+	}
+	return id, true
+}
+
 // decodeNumbers decodes JSON keeping integers exact.
 func decodeNumbers(data []byte, v any) error {
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -443,6 +467,8 @@ func (s *Server) handleStream(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			_ = rc.Flush()
+		case <-s.closing:
+			return
 		case <-r.Context().Done():
 			return
 		}

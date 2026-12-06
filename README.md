@@ -185,6 +185,7 @@ elicitation support cannot call these tools, and there is no switch to turn this
   unquoted can still misbehave; `makemcp check` lints for the common cases.
 - A recipe that calls `docker` or `podman` hands work to a daemon outside the sandbox.
 - At most 2 runs execute at once; further calls are rejected with `busy`.
+- Processes a target leaves running in the background are stopped when `make` exits.
 - Each output stream is capped at 64 KiB (the tail is kept) and every target has a timeout
   (default 300 s, maximum 3600 s).
 

@@ -3,6 +3,7 @@ package runner
 import (
 	"context"
 	"os"
+	"os/exec"
 	"strings"
 	"testing"
 	"time"
@@ -43,6 +44,51 @@ func TestRunTimeoutKillsProcessGroup(t *testing.T) {
 	}
 	if time.Since(start) > 10*time.Second {
 		t.Fatalf("took %v", time.Since(start))
+	}
+}
+
+// running reports whether a process whose command line contains marker exists.
+func running(marker string) bool {
+	out, _ := exec.Command("pgrep", "-f", marker).Output()
+	return len(strings.TrimSpace(string(out))) > 0
+}
+
+func TestRunStopsLeftoverProcesses(t *testing.T) {
+	if _, err := exec.LookPath("pgrep"); err != nil {
+		t.Skip("pgrep not installed")
+	}
+	cases := map[string]string{
+		// The background child keeps stdout open, so Wait hits WaitDelay.
+		"holds pipes": "sleep 31.4151 & echo started",
+		// The background child detaches its output, so Wait returns at once.
+		"detached": "sleep 31.4152 >/dev/null 2>&1 & echo started",
+	}
+	for name, script := range cases {
+		t.Run(name, func(t *testing.T) {
+			marker := strings.Fields(script)[1]
+			defer exec.Command("pkill", "-f", "sleep "+marker).Run()
+
+			r, err := Run(context.Background(), sh(script, 20*time.Second))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if r.ExitCode != 0 || r.TimedOut || !strings.Contains(r.Stdout, "started") {
+				t.Fatalf("a successful run with a background child must report exit 0: %+v", r)
+			}
+			if !strings.Contains(r.Stderr, "stopped background processes") {
+				t.Errorf("stderr should say leftovers were stopped: %q", r.Stderr)
+			}
+			if running("sleep " + marker) {
+				t.Error("the background child survived the run")
+			}
+		})
+	}
+}
+
+func TestRunWithoutLeftoversHasNoNote(t *testing.T) {
+	r, _ := Run(context.Background(), sh("echo plain", 5*time.Second))
+	if r.Stderr != "" || r.ExitCode != 0 {
+		t.Fatalf("%+v", r)
 	}
 }
 

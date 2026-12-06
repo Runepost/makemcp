@@ -50,7 +50,9 @@ later without changing clients. A client that supports only OAuth cannot connect
    gateway side.
 3. `$`, NUL, CR and LF are always rejected, and `string`/`path` values cannot start with `-`,
    so a value cannot become an option flag or a make expansion.
-4. `path` values must stay inside the project, including after symlink resolution.
+4. `path` values must stay inside the project, including after symlink resolution. Dangling
+   symlinks are followed to where they point, so a link to a file that does not exist yet
+   cannot be used to create it outside the project.
 5. Names that alter `make` or the shell (`PATH`, `IFS`, `MAKE*`, `LD_*`, ...) cannot be
    declared as arguments.
 6. The child environment drops `MAKEMCP_TOKEN`, `MAKEFILES`, `MAKEFLAGS` and `GNUMAKEFLAGS`.
@@ -69,7 +71,7 @@ change).
 | Mode | Source of truth | Notes |
 | --- | --- | --- |
 | `hash` | `makemcp approve` records SHA-256 hashes in `$XDG_STATE_HOME/makemcp/approvals.json` (mode `0600`). | The record lives outside the project and must not be writable by the agent. `approve` shows the tool list and what changed, and asks for confirmation (`--yes` skips the prompt for scripts). |
-| `committed` | Git `HEAD`. | Any local modification, or an untracked file in the pinned set, makes makemcp refuse. Approval happens through your normal commit workflow. |
+| `committed` | Git `HEAD`. | Any local modification, or an untracked file in the pinned set, makes makemcp refuse. Approval happens through your normal commit workflow, so **whoever can commit can approve**: see below. |
 | `working` | Nothing. | Development only. Refused on non-loopback binds. |
 
 The pin is checked at startup and immediately before every execution; a mismatch fails the
@@ -77,6 +79,20 @@ call and names the changed file. The tag set is read from the same bytes that we
 there is no gap between "what was approved" and "what was parsed". A small window remains
 between the pre-run check and `make` reading the file; closing it needs the read-only mount
 described above.
+
+### Who can approve
+
+A pin only helps if the agent cannot approve its own changes:
+
+- In `hash` mode, anyone who can write `$XDG_STATE_HOME/makemcp/approvals.json`, or run
+  `makemcp approve --yes` as that user, can approve. If the agent runs as the same OS user
+  as makemcp, it can do both. Run makemcp, and keep its state directory, under a user the
+  agent cannot act as.
+- In `committed` mode, `HEAD` is trusted when makemcp starts and on every `SIGHUP`. A change
+  committed while makemcp runs is still refused, because each call compares the files with
+  what was loaded. But an agent that can `git commit` in the served repository gets its
+  Makefile served after the next restart or reload. Use `committed` only when the agent
+  cannot commit there, for example when it works in a separate checkout.
 
 If the Makefile changes, calls fail until you run `makemcp approve` (or commit) and send
 `SIGHUP`. A failed reload keeps the previous tool set.
@@ -106,6 +122,14 @@ client lacks elicitation, or the human declines, cancels or does not answer with
 minutes, the call is refused. There is no option to disable this.
 
 ## Resource limits
+
+- When `make` exits, processes it left running in its process group (for example
+  `server &`) get `SIGTERM`, then `SIGKILL` a second later, and stderr notes it. Leftovers
+  cannot outlive the timeout or the concurrency limit. A process that starts its own
+  session or process group (`setsid`, daemons, containers) is out of reach.
+- On `SIGINT`/`SIGTERM`, makemcp stops accepting connections, gives running calls 10
+  seconds, then stops the rest (SIGTERM, SIGKILL after 5 seconds) and waits for them before
+  exiting.
 
 - 2 concurrent runs; a third is rejected as `busy`.
 - 64 KiB per output stream (the tail is kept, `truncated` is set).

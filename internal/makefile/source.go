@@ -152,6 +152,7 @@ func Load(src Source) (*Parsed, error) {
 	p.scanIncludes(entry, visited)
 	sort.Slice(p.Files, func(i, j int) bool { return p.Files[i].Rel < p.Files[j].Rel })
 	p.parseTags(string(data), entry.Rel)
+	p.lintMakeExpansion()
 	return p, nil
 }
 

@@ -90,6 +90,42 @@ func TestPathSymlinkEscape(t *testing.T) {
 	}
 }
 
+func TestPathDanglingSymlink(t *testing.T) {
+	dir, _ := filepath.EvalSymlinks(t.TempDir())
+	outside, _ := filepath.EvalSymlinks(t.TempDir())
+	a := mustArg(t, `P path`)
+
+	// A link to a file that does not exist yet, outside the project.
+	if err := os.Symlink(filepath.Join(outside, "not-yet"), filepath.Join(dir, "out")); err != nil {
+		t.Skip("symlinks unavailable")
+	}
+	for _, v := range []string{"out", "out/sub/file"} {
+		if _, err := a.Validate(v, dir); err == nil || !strings.Contains(err.Error(), "outside") {
+			t.Errorf("%q: want escape error, got %v", v, err)
+		}
+	}
+
+	// A relative dangling link that stays inside the project is fine.
+	os.Symlink("later/target", filepath.Join(dir, "in"))
+	if _, err := a.Validate("in", dir); err != nil {
+		t.Errorf("dangling link inside the project: %v", err)
+	}
+
+	// A chain: inside -> dangling link -> outside.
+	os.Symlink(filepath.Join(outside, "x"), filepath.Join(dir, "hop2"))
+	os.Symlink("hop2", filepath.Join(dir, "hop1"))
+	if _, err := a.Validate("hop1/y", dir); err == nil || !strings.Contains(err.Error(), "outside") {
+		t.Errorf("chained escape: %v", err)
+	}
+
+	// A loop must not hang.
+	os.Symlink("loop-b", filepath.Join(dir, "loop-a"))
+	os.Symlink("loop-a", filepath.Join(dir, "loop-b"))
+	if _, err := a.Validate("loop-a", dir); err == nil {
+		t.Error("symlink loop must be rejected")
+	}
+}
+
 func TestParseArgSpecForms(t *testing.T) {
 	a := mustArg(t, `S string /a\/b -- c/ optional -- has -- dashes / and slash`)
 	if a.Pattern != `a\/b -- c` || !a.Optional || a.Description != "has -- dashes / and slash" {

@@ -62,6 +62,13 @@ type Gateway struct {
 
 	mu sync.RWMutex
 	st *state
+
+	// base is cancelled by Shutdown; every run's context is tied to it.
+	base     context.Context
+	stopRuns context.CancelFunc
+	runMu    sync.Mutex
+	closed   bool
+	runs     sync.WaitGroup
 }
 
 // New loads and verifies the Makefile and builds the tool set.
@@ -73,12 +80,35 @@ func New(cfg Config) (*Gateway, error) {
 		cfg.DefaultNetwork = "host"
 	}
 	g := &Gateway{cfg: cfg, log: cfg.Logger, sem: make(chan struct{}, MaxConcurrent)}
+	g.base, g.stopRuns = context.WithCancel(context.Background())
 	st, err := g.load()
 	if err != nil {
 		return nil, err
 	}
 	g.st = st
 	return g, nil
+}
+
+// Shutdown refuses new runs, stops the ones in progress (SIGTERM to each
+// process group, SIGKILL 5 seconds later) and waits for them to end or for ctx
+// to expire.
+func (g *Gateway) Shutdown(ctx context.Context) error {
+	g.runMu.Lock()
+	g.closed = true
+	g.runMu.Unlock()
+	g.stopRuns()
+
+	done := make(chan struct{})
+	go func() {
+		g.runs.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("runs still in progress: %w", ctx.Err())
+	}
 }
 
 // Reload re-reads the Makefile. On failure the previous tool set stays.
@@ -215,6 +245,7 @@ var (
 	ErrNoConfirm   = errors.New("this tool is destructive and requires human confirmation, but the client cannot ask (no elicitation support)")
 	ErrDeclined    = errors.New("not confirmed: the human declined or did not answer")
 	ErrBusy        = errors.New("busy: too many runs are already executing")
+	ErrShutdown    = errors.New("makemcp is shutting down")
 )
 
 // Call runs the ordered checks of section 6 of the spec, then the target.
@@ -290,8 +321,21 @@ func (g *Gateway) Call(ctx context.Context, caller, name string, args map[string
 	}
 	argv = g.cfg.Sandbox.Wrap(argv, st.parsed.Dir, tool.ReadOnly, noNet)
 
+	// Register the run so Shutdown can stop it and wait for it.
+	g.runMu.Lock()
+	if g.closed {
+		g.runMu.Unlock()
+		return nil, ErrShutdown
+	}
+	g.runs.Add(1)
+	g.runMu.Unlock()
+	defer g.runs.Done()
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	defer context.AfterFunc(g.base, cancel)()
+
 	// 7-8. Run, with timeout.
-	res, err = runner.Run(ctx, runner.Spec{
+	res, err = runner.Run(runCtx, runner.Spec{
 		Argv:    argv,
 		Dir:     st.parsed.Dir,
 		Env:     buildEnv(os.Environ(), values),

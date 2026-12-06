@@ -73,6 +73,9 @@ func (p *Parsed) parseTags(content, file string) {
 				} else {
 					seen[t.Name] = true
 					t.Recipe = collectRecipe(lines, i+1)
+					if inline, ok := inlineRecipe(line); ok {
+						t.Recipe = append([]RecipeLine{{N: i + 1, Text: inline}}, t.Recipe...)
+					}
 					p.lintTarget(file, t)
 					p.Targets = append(p.Targets, t)
 				}
@@ -131,6 +134,20 @@ func collectPhony(lines []string) map[string]bool {
 		}
 	}
 	return phony
+}
+
+// inlineRecipe returns the recipe written on the target line itself, as in
+// `name: prereqs ; command`.
+func inlineRecipe(line string) (string, bool) {
+	_, rest, ok := strings.Cut(line, ":")
+	if !ok {
+		return "", false
+	}
+	_, recipe, ok := strings.Cut(rest, ";")
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSpace(recipe), true
 }
 
 // collectRecipe returns the recipe lines that follow the target line at

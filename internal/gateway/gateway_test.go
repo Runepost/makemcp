@@ -10,9 +10,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/runepost/makemcp/internal/makefile"
 	"github.com/runepost/makemcp/internal/pin"
+	"github.com/runepost/makemcp/internal/runner"
 	"github.com/runepost/makemcp/internal/sandbox"
 )
 
@@ -154,6 +156,43 @@ func TestBuildEnvScrubs(t *testing.T) {
 	}
 	if !strings.Contains(got, "NAME=new") || !strings.Contains(got, "KEEP=1") {
 		t.Errorf("env = %s", got)
+	}
+}
+
+func TestShutdownStopsRunsAndRefusesNewOnes(t *testing.T) {
+	g, _ := newGW(t, ".PHONY: slow ok\n## mcp: Slow\nslow:\n\t@sleep 30\n## mcp: Ok\nok:\n\t@true\n", Config{Pin: pin.Working})
+
+	type out struct {
+		res *runner.Result
+		err error
+	}
+	done := make(chan out, 1)
+	go func() {
+		r, err := g.Call(context.Background(), "c", "slow", nil, nil)
+		done <- out{r, err}
+	}()
+	time.Sleep(300 * time.Millisecond) // let the run start
+
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	start := time.Now()
+	if err := g.Shutdown(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if time.Since(start) > 7*time.Second {
+		t.Fatalf("shutdown took %v", time.Since(start))
+	}
+	select {
+	case o := <-done:
+		if o.err != nil || o.res.ExitCode == 0 {
+			t.Fatalf("the in-flight run should have been stopped: %+v %v", o.res, o.err)
+		}
+	case <-time.After(time.Second):
+		// Shutdown waits for the run itself; the Call returns right after it.
+		t.Fatal("the in-flight call did not end after Shutdown")
+	}
+	if _, err := g.Call(context.Background(), "c", "ok", nil, nil); !errors.Is(err, ErrShutdown) {
+		t.Fatalf("calls after shutdown must be refused, got %v", err)
 	}
 }
 

@@ -5,7 +5,7 @@ package runner
 import "os/exec"
 
 // makemcp relies on POSIX process groups; other platforms only get a
-// best-effort kill of the direct child.
+// best-effort kill of the direct child and cannot find leftover processes.
 
 func setProcessGroup(*exec.Cmd) {}
 
@@ -14,3 +14,5 @@ func signalGroup(cmd *exec.Cmd, _ bool) {
 		_ = cmd.Process.Kill()
 	}
 }
+
+func groupAlive(*exec.Cmd) bool { return false }

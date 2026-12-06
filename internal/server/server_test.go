@@ -283,7 +283,9 @@ func TestDangerRefusedWithoutElicitation(t *testing.T) {
 }
 
 // elicitFlow performs a danger call and answers the elicitation with action.
-func elicitFlow(t *testing.T, e *env, action string) toolRes {
+// With escapeID the reply re-encodes the request id with a JSON escape, which
+// is the same string but different bytes.
+func elicitFlow(t *testing.T, e *env, action string, escapeID ...bool) toolRes {
 	t.Helper()
 	resp := e.post(t, `{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"rollback","arguments":{}}}`, nil)
 	defer resp.Body.Close()
@@ -304,7 +306,11 @@ func elicitFlow(t *testing.T, e *env, action string) toolRes {
 		}
 		json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &m)
 		if m.Method == "elicitation/create" {
-			reply := `{"jsonrpc":"2.0","id":` + string(m.ID) + `,"result":{"action":"` + action + `"}}`
+			id := string(m.ID)
+			if len(escapeID) > 0 && escapeID[0] {
+				id = strings.Replace(id, "-", `\u002d`, 1)
+			}
+			reply := `{"jsonrpc":"2.0","id":` + id + `,"result":{"action":"` + action + `"}}`
 			r := e.post(t, reply, nil)
 			r.Body.Close()
 			if r.StatusCode != 202 {
@@ -396,5 +402,43 @@ func TestBatchAndGarbageRejected(t *testing.T) {
 		if resp.StatusCode != 400 || !bytes.Contains(b, []byte(`"error"`)) {
 			t.Errorf("%q: %d %s", body, resp.StatusCode, b)
 		}
+	}
+}
+
+func TestElicitationReplyIDIsDecoded(t *testing.T) {
+	e := setup(t, testMakefile)
+	e.init(t, `{"elicitation":{}}`)
+	tr := elicitFlow(t, e, "accept", true)
+	if tr.IsError || !strings.Contains(tr.Content[0].Text, "rolled back") {
+		t.Fatalf("a re-encoded id must still match: %+v", tr)
+	}
+}
+
+func TestCloseStreamsEndsNotificationStream(t *testing.T) {
+	e := setup(t, testMakefile)
+	e.init(t, `{}`)
+	req, _ := http.NewRequest("GET", e.ts.URL+"/mcp", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set("Accept", "text/event-stream")
+	req.Header.Set("Mcp-Session-Id", e.sess)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		t.Fatalf("stream: %d", resp.StatusCode)
+	}
+
+	ended := make(chan struct{})
+	go func() {
+		_, _ = io.Copy(io.Discard, resp.Body)
+		close(ended)
+	}()
+	e.srv.CloseStreams()
+	select {
+	case <-ended:
+	case <-time.After(3 * time.Second):
+		t.Fatal("stream stayed open after CloseStreams")
 	}
 }
