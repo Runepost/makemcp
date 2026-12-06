@@ -13,6 +13,12 @@ linters:
     - unconvert
     - unparam
   settings:
+    errcheck:
+      # Writes to stdout/stderr and to the caller's io.Writer in the CLI.
+      exclude-functions:
+        - fmt.Fprint
+        - fmt.Fprintf
+        - fmt.Fprintln
     gosec:
       excludes:
         - G204 # makemcp deliberately executes make with a fixed argv
@@ -20,7 +26,7 @@ linters:
   exclusions:
     rules:
       - path: _test\.go
-        linters: [gosec, errcheck, unparam]
+        linters: [gosec, errcheck, unparam, bodyclose]
 
 formatters:
   enable:
