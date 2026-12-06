@@ -1,0 +1,162 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strconv"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/runepost/makemcp/internal/gateway"
+	"github.com/runepost/makemcp/internal/makefile"
+	"github.com/runepost/makemcp/internal/pin"
+	"github.com/runepost/makemcp/internal/sandbox"
+	"github.com/runepost/makemcp/internal/server"
+)
+
+const minTokenLen = 32
+
+func isLoopback(bind string) bool {
+	h := strings.Trim(bind, "[]")
+	if h == "localhost" {
+		return true
+	}
+	ip := net.ParseIP(h)
+	return ip != nil && ip.IsLoopback()
+}
+
+func runServe(o *options, path string, stderr io.Writer) error {
+	var logOut io.Writer = stderr
+	if o.logFile != "" {
+		f, err := os.OpenFile(o.logFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		logOut = f
+	}
+	logger := slog.New(slog.NewTextHandler(logOut, nil))
+
+	token := os.Getenv("MAKEMCP_TOKEN")
+	_ = os.Unsetenv("MAKEMCP_TOKEN")
+	if token != "" && len(token) < minTokenLen {
+		return fmt.Errorf("MAKEMCP_TOKEN must be at least %d characters (try: openssl rand -hex 32)", minTokenLen)
+	}
+	loopback := isLoopback(o.bind)
+	if !loopback && token == "" {
+		return errors.New("MAKEMCP_TOKEN is required when binding to a non-loopback address")
+	}
+	if (o.tlsCert == "") != (o.tlsKey == "") {
+		return errors.New("--tls-cert and --tls-key must be given together")
+	}
+	mode, err := pin.ParseMode(o.pin)
+	if err != nil {
+		return err
+	}
+	if mode == pin.Working && !loopback {
+		return errors.New("--pin working is only allowed on a loopback bind address")
+	}
+	if o.defaultNetwork != "host" && o.defaultNetwork != "none" {
+		return fmt.Errorf("invalid --default-network %q (use host or none)", o.defaultNetwork)
+	}
+	if loopback && token == "" {
+		logger.Warn("no MAKEMCP_TOKEN set: requests are not authenticated")
+	}
+	if !loopback && o.tlsCert == "" {
+		logger.Warn("serving plain HTTP on a non-loopback address: the bearer token crosses the network in clear text; use a TLS proxy or --tls-cert/--tls-key")
+	}
+
+	src, err := makefile.Resolve(path)
+	if err != nil {
+		return err
+	}
+	sb, err := sandbox.Select(o.sandbox)
+	if err != nil {
+		return err
+	}
+	store, err := pin.DefaultStore()
+	if err != nil {
+		return err
+	}
+	gw, err := gateway.New(gateway.Config{
+		Source: src, Pin: mode, Store: store, Sandbox: sb,
+		DefaultNetwork: o.defaultNetwork, AllowUnenforced: o.allowUnenforced, Logger: logger,
+	})
+	if err != nil {
+		return err
+	}
+	for _, t := range gw.AllTools() {
+		if t.Hidden != "" {
+			logger.Warn("tool hidden", "tool", t.Name, "reason", t.Hidden)
+		}
+	}
+
+	srv := server.New(server.Config{
+		Gateway: gw, Token: token, AllowOrigins: o.allowOrigins, Version: version, Logger: logger,
+	})
+	httpSrv := &http.Server{
+		Handler:           srv.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       2 * time.Minute,
+		// No WriteTimeout: a call may legitimately run for up to an hour.
+	}
+
+	ln, err := net.Listen("tcp", net.JoinHostPort(strings.Trim(o.bind, "[]"), strconv.Itoa(o.port)))
+	if err != nil {
+		return err
+	}
+	scheme := "http"
+	if o.tlsCert != "" {
+		scheme = "https"
+	}
+	logger.Info("listening", "url", scheme+"://"+ln.Addr().String()+"/mcp",
+		"makefile", src.File, "pin", string(mode), "sandbox", sb.Name(), "tools", len(gw.Tools()))
+
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+
+	errc := make(chan error, 1)
+	go func() {
+		if o.tlsCert != "" {
+			errc <- httpSrv.ServeTLS(ln, o.tlsCert, o.tlsKey)
+		} else {
+			errc <- httpSrv.Serve(ln)
+		}
+	}()
+
+	for {
+		select {
+		case <-hup:
+			if err := gw.Reload(); err != nil {
+				logger.Error("reload failed; keeping the previous tool set", "error", err)
+				continue
+			}
+			logger.Info("reloaded", "tools", len(gw.Tools()))
+			srv.NotifyToolsChanged()
+		case <-ctx.Done():
+			logger.Info("shutting down")
+			sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			defer cancel()
+			if err := httpSrv.Shutdown(sctx); err != nil {
+				_ = httpSrv.Close() // cancels in-flight request contexts, which kills their runs
+			}
+			return nil
+		case err := <-errc:
+			if errors.Is(err, http.ErrServerClosed) {
+				return nil
+			}
+			return err
+		}
+	}
+}
