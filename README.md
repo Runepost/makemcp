@@ -15,7 +15,18 @@ schemas, validates every call and runs the target.
 
 ## Install
 
-Requires Go 1.24 or newer and GNU `make` at runtime.
+Requires GNU `make` at runtime.
+
+**Prebuilt binaries.** Each [GitHub release](https://github.com/Runepost/makemcp/releases)
+has `tar.gz` archives for Linux and macOS on amd64 and arm64, with a `checksums.txt`:
+
+```bash
+tar -xzf makemcp_<version>_<os>_<arch>.tar.gz
+sudo install makemcp_<version>_<os>_<arch>/makemcp /usr/local/bin/
+makemcp version
+```
+
+**From source** (Go 1.24 or newer):
 
 ```bash
 go install github.com/runepost/makemcp/cmd/makemcp@latest
@@ -193,3 +204,7 @@ The full threat model is in [docs/security.md](docs/security.md).
 ## Contributing
 
 See [docs/development.md](docs/development.md). Run `make all` before sending changes.
+
+## License
+
+makemcp is released under the [MIT License](LICENSE).

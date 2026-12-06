@@ -46,11 +46,33 @@ See [architecture.md](architecture.md).
 
 ## Releasing
 
-1. Update `CHANGELOG.md`: move `Unreleased` entries under the new version heading.
-2. Tag the release: `git tag -a v0.2.0 -m "v0.2.0" && git push origin v0.2.0`.
-3. Build binaries with `make dist`; `VERSION` is taken from `git describe`, or pass
-   `VERSION=v0.2.0`. The version appears in `makemcp version` and in the MCP
-   `serverInfo`.
+The `VERSION` file is the single source of truth (`X.Y.Z`). It is stamped into the binary and
+shown by `makemcp version` and in the MCP `serverInfo`. Builds of anything other than the
+commit tagged `v<VERSION>` are marked `X.Y.Z-dev+<commit>`.
+
+1. Write the release notes under `## [Unreleased]` in `CHANGELOG.md` as you work.
+2. Bump the version: `make bump-patch`, `make bump-minor`, `make bump-major` or
+   `make set-version V=1.2.3`. This updates `VERSION` and turns `Unreleased` into a dated
+   section.
+3. `make release` checks that you are on `main` with a clean tree, runs the race tests,
+   commits `VERSION` and `CHANGELOG.md` if they changed, and creates the annotated tag
+   `v<VERSION>`.
+4. Publish: `git push origin main v<VERSION>`.
+
+The **Release** workflow (`.github/workflows/release.yml`) then verifies the tag matches
+`VERSION`, runs the tests, builds `tar.gz` archives for linux and darwin on amd64 and arm64
+plus `checksums.txt`, smoke-tests the linux/amd64 binary and creates the GitHub release with
+the changelog section as its notes. Run the workflow manually to get the archives as a
+build artifact without publishing.
+
+Build the same archives locally with `make dist` (output in `dist/`).
+
+### SHA-256 repository
+
+This repository uses the SHA-256 git object format. `actions/checkout` cannot check out such
+a repository ("mismatched algorithms: client sha1; server sha256"), so the workflows check out
+with plain git (`git init --object-format=sha256` plus `git fetch`). Keep that step if you
+add jobs, or recreate the repository with the default SHA-1 format to use the standard action.
 
 ## Specification
 

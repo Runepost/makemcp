@@ -1,0 +1,99 @@
+name: Release
+
+# Pushing a tag such as v0.2.0 builds the binaries and publishes a GitHub
+# release. Run it manually (workflow_dispatch) to build the archives as a
+# downloadable artifact without publishing anything.
+#
+# This repository uses the SHA-256 git object format, which actions/checkout
+# cannot handle ("mismatched algorithms: client sha1; server sha256"), so jobs
+# check out with plain git instead.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out (sha256 repository)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c "http.extraheader=$auth" fetch --quiet origin \
+            "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*"
+          git -c "http.extraheader=$auth" fetch --quiet origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Tag must match the VERSION file
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          expected="v$(tr -d '[:space:]' < VERSION)"
+          if [ "$GITHUB_REF_NAME" != "$expected" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match VERSION ($expected)"
+            exit 1
+          fi
+
+      - name: Test
+        run: make race
+
+      - name: Build archives (linux and darwin, amd64 and arm64)
+        run: make dist
+
+      - name: Smoke-test the linux/amd64 binary
+        run: |
+          mkdir smoke
+          tar -xzf dist/makemcp_*_linux_amd64.tar.gz -C smoke --strip-components=1
+          ./smoke/makemcp version
+          ./smoke/makemcp check examples
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: makemcp-dist
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Check out (sha256 repository)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c "http.extraheader=$auth" fetch --quiet origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: makemcp-dist
+          path: dist
+
+      - name: Create the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          scripts/version.sh notes "$version" > release-notes.md
+          flags=""
+          case "$version" in *-*) flags="--prerelease" ;; esac
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --title "makemcp $GITHUB_REF_NAME" \
+            --notes-file release-notes.md \
+            --verify-tag $flags

@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+# This repository uses the SHA-256 git object format. actions/checkout always
+# creates a SHA-1 repository ("mismatched algorithms: client sha1; server
+# sha256"), so every job checks out with plain git instead.
+
 jobs:
   test:
     strategy:
@@ -15,9 +19,18 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
+      - name: Check out (sha256 repository)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c "http.extraheader=$auth" fetch --quiet origin \
+            "+refs/heads/*:refs/remotes/origin/*" "+refs/tags/*:refs/tags/*"
+          git -c "http.extraheader=$auth" fetch --quiet origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -33,7 +46,16 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out (sha256 repository)
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          git init --quiet --object-format=sha256 .
+          git remote add origin "${{ github.server_url }}/${{ github.repository }}"
+          auth="AUTHORIZATION: basic $(printf 'x-access-token:%s' "$TOKEN" | base64 | tr -d '\n')"
+          git -c "http.extraheader=$auth" fetch --quiet origin "$GITHUB_SHA"
+          git checkout --quiet --detach FETCH_HEAD
+
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
